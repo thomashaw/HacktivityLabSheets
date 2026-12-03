@@ -346,7 +346,7 @@ logger -t evil-tool "Attacker was here"
 sudo grep evil-tool /var/log/syslog
 ```
 
-Now, acting as an attacker with root, ==action: remove the line from the log:==
+Wait about 15 seconds after the `grep`, so that the SIEM's agent has had time to send the line on. Then, acting as an attacker with root, ==action: remove the line from the log:==
 
 ```bash
 sudo sh -c 'grep -v evil-tool /var/log/syslog > /tmp/clean; cat /tmp/clean > /var/log/syslog; rm /tmp/clean'
@@ -437,12 +437,12 @@ The wizard has two steps:
 
 \==action: Explore the events:== click on the histogram to zoom in, and expand an event to see all of its fields. Click a field name in the left-hand list to see its most common values, and add a field as a column with the "add" button that appears next to it.
 
-The search bar takes **KQL** (Kibana Query Language) queries, such as `event.action : "executed"`, `user.name : root` or `message : *evil-tool*`. Combine terms with `and`, `or` and `not`.
+The search bar takes **KQL** (Kibana Query Language) queries, such as `event.action : "executed"`, `user.name : root` or `message : "evil-tool"`. Combine terms with `and`, `or` and `not`.
 
 \==action: Select the `filebeat-*` index pattern, set the time range to "Today", and search for the message you deleted from the desktop's syslog:==
 
 ```
-message : *evil-tool*
+message : "evil-tool"
 ```
 
 > Question: The line is gone from `/var/log/syslog` on the desktop, but is it in the SIEM? What does this mean for an attacker who wants to hide what they have done?
@@ -552,6 +552,8 @@ ssh nosuchuser@<desktop IP address>
 
 Hackerbot is about to attack your desktop. The attack follows a typical intrusion: it guesses its way into an account over SSH, escalates to root, makes sure it can get back in, steals some data, and finally covers its tracks. Each `ready` moves the attack on one stage. After each stage, use Kibana to answer Hackerbot's question.
 
+Answer from the SIEM. By the end of the attack the desktop's own logs will have been tampered with, and in a real incident you would not trust them.
+
 > Note: Before you start, make sure the exec rule is loaded (`sudo auditbeat show auditd-rules` on the desktop lists `execve`). Hackerbot checks, and will not start without it.
 
 Some tips for investigating in Kibana:
@@ -560,6 +562,7 @@ Some tips for investigating in Kibana:
 - Use the attacker's address and the account name as filters as soon as you know them. Clicking the magnifying glass icon next to a field value in an expanded event adds it as a filter.
 - Add useful fields as columns, such as `user.name`, `source.ip`, `event.action`, `process.executable`, `process.args` and `message`.
 - Auditbeat's `executed` events record each program run and its arguments; its `authenticated` and `logged-in` events record logins; Filebeat's `message` field has the raw log lines.
+- Auditbeat records two users: `user.name` is the account a program runs as, and `user.audit.name` is the account that originally logged in, which stays the same after `sudo`.
 
 > Tip: The answers differ for every student and every build. Answer Hackerbot with `answer` followed by your answer, for example `answer bob 10.0.0.5`.
 
@@ -581,7 +584,7 @@ You can skip the bot to here, by saying **goto 2**.
 
 \==action: Say 'ready'== to Hackerbot.
 
-> Note: Count login attempts, not audit events. SSH writes one `Failed password` line to `auth.log` for each wrong password, but the audit framework can record more than one event for a single attempt (as you saw in "The same address in three places").
+> Note: Answer with a number. Count password attempts, not events: think back to "The same address in three places". Which lines, in which source, matched one for one with the passwords you typed?
 
 #### Hackerbot Attack #3 {#hackerbot-attack-3}
 
@@ -591,12 +594,12 @@ You can skip the bot to here, by saying **goto 3**.
 
 \==action: Say 'ready'== to Hackerbot.
 
-> Note: Answer with the program's name (such as `vim`), not `sudo` itself.
+> Note: Answer with the program's name (such as `less`), not `sudo` itself.
 
 <details markdown="1">
 <summary>Hint</summary>
 
-Look at the `executed` events from the attacker's session, in time order. A program run through sudo appears with `sudo` before it in `process.args`, and the commands it then runs as root appear with `user.name` root shortly after.
+Programs started through sudo run as root, but the audit trail still records who logged in. Find the point in the attacker's session where commands start running as root, and look at what ran just before.
 
 </details>
 
@@ -650,12 +653,12 @@ A brute force is many failed logins from one address in a short time. A **thresh
 
 \==action: On the Detections page, click "Manage detection rules", then "Create new rule".== The rule has four steps.
 
-1. **Define rule.** ==action: Select the "Threshold" rule type.== Keep the default index patterns (they include `auditbeat-*` and `filebeat-*`). For the **custom query**, write a KQL query that matches only failed SSH logins in the parsed `auth.log` lines: Logstash tags each SSH line it parses with `sshd_parsed`, and sets `event.outcome` to `failure` or `success`. ==action: Set the threshold field to `source.ip`, and the threshold to 5.== Click "Continue".
+1. **Define rule.** ==action: Select the "Threshold" rule type.== Keep the default index patterns (they include `auditbeat-*` and `filebeat-*`). For the **custom query**, write a KQL query that matches only failed SSH logins in the parsed `auth.log` lines. In Discover (`filebeat-*`), expand one of your failed `nosuchuser` lines and the attacker's successful login from attack 1, and compare the fields Logstash added: one marks the lines it parsed, and another records whether the login worked. ==action: Set the threshold field to `source.ip`, and the threshold to 5.== Click "Continue".
 2. **About rule.** ==action: Give the rule a name and a description== (for example, "SSH brute force"), and choose a severity and risk score. Click "Continue".
 3. **Schedule rule.** ==action: Set "Runs every" to 1 minute, and "Additional look-back time" to 2 minutes==, so that the rule checks often and does not miss events that arrive late. Click "Continue".
 4. **Rule actions.** ==action: Click "Create & activate rule".==
 
-> Tip: Test your query in Discover (in `filebeat-*`) before you use it in the rule. It should find your failed `nosuchuser` logins from earlier and nothing else.
+> Tip: Test your query in Discover (in `filebeat-*`) before you use it in the rule. It should find the attacker's failed logins from attack 1 and your own `nosuchuser` attempts, and no successful logins or other lines.
 
 > Note: This rule counts the parsed `auth.log` lines: one per wrong password, plus one `Invalid user` line per connection when the account does not exist. A rule over the audit events would also work, but it counts differently, so its threshold would mean something else. Choose one source for each rule, and know what it counts.
 
@@ -675,20 +678,20 @@ A rule that alerts on harmless activity is a **false positive**, and a rule that
 
 You can skip the bot to here, by saying **goto 8**.
 
-> Hackerbot: An administrator often mistypes their password when logging in to the desktop over SSH, and your rule alerts on it. Tune the rule so it ignores those mistakes but still catches attackers.
+> Hackerbot: An administrator who looks after your desktop often mistypes their password when logging in to it over SSH, and your rule alerts on it. Tune the rule so it ignores those mistakes but still catches attackers.
 
-\==action: Say 'ready'== to run both the administrator's mistakes and a new attack. A minute or two later, ==action: say 'ready' again==, and Hackerbot reports which of them your rule alerted on. ==action: Look at the alerts your rule raised, and work out what is different about the administrator's attempts.==
+\==action: Say 'ready'== to run both the administrator's mistakes and a new attack. A minute or two later, ==action: say 'ready' again==, and Hackerbot reports which of them your rule alerted on. ==action: Look at the alerts your rule raised, then find the failed logins behind each one in Discover, and work out what is different about the administrator's attempts.==
 
 \==action: Edit your rule== (on the rule's page, click "Edit rule settings") to exclude the administrator's mistakes. Then, as before, ==action: say 'ready'== to run both again, and ==action: say 'ready' once more a minute or two later== for Hackerbot to check.
 
 <details markdown="1">
 <summary>Hint</summary>
 
-Compare the `source.ip` and `user.name` of the administrator's alerts with the attacker's. KQL's `and not` excludes matching events from the query.
+Open Discover over the time of the attack and compare the failed logins behind each alert: where did each set come from, and which accounts did it try? Which of those differences could an attacker not easily copy? KQL's `and not` excludes matching events from the query.
 
 </details>
 
-> Log Book Question: You could exclude the administrator's mistakes by their user name or by the address they log in from. Which did you choose? What could an attacker do with each choice, and which is safer?
+> Log Book Question: Which field or fields did you use to exclude the administrator's mistakes, and why? What could an attacker do to get past your rule because of that choice? Is there a narrower exclusion that would be safer?
 
 ## Response: a SOAR playbook {#response-soar}
 
@@ -722,7 +725,7 @@ less playbook.py
 ./playbook.py --dry-run
 ```
 
-It asks for your Kibana password (the same as your VM password), fetches the open alerts, and stops at the first unfinished part. It changes nothing until you have finished all three.
+It asks for your Kibana password (the same as your VM password), fetches the open alerts, and stops at the first unfinished part. A dry run never changes anything, in Kibana or on the desktop, and needs at least one open alert to get as far as your code.
 
 ### Finishing the playbook {#finishing-the-playbook}
 
@@ -730,20 +733,22 @@ It asks for your Kibana password (the same as your VM password), fetches the ope
 
 **TODO 1, `enrich(ip, intel)`.** `intel` is a Python dictionary built from `threat_intel.csv`, mapping each address to its row. Return the row for `ip`, or `None` if the list does not mention it.
 
-**TODO 2, `decide(ip, intel_row)`.** Return `'block'` for an address the list says is malicious, `'ignore'` for one it says is authorised (such as the organisation's own vulnerability scanner), and `'ask'` for anything else, including an address the list does not know. `intel_row` is whatever `enrich()` returned, so it may be `None`.
+**TODO 2, `decide(ip, intel_row)`.** Return `'block'`, `'ignore'` or `'ask'`. Look at the verdicts in `threat_intel.csv`: which can the playbook act on with no person involved, which are expected activity, and which should a person decide? `intel_row` is whatever `enrich()` returned, so it may be `None`.
 
 **TODO 3, `contain(ip)`.** Block `ip` on the desktop, and return `True` if that worked. The helper `run_on_desktop(args)` runs one command on the desktop as the `soar` user, and returns a pair `(ok, output)`. The `soar` user may run `/usr/sbin/iptables` as root with `sudo -n`, and nothing else.
 
 <details markdown="1">
 <summary>Hint for TODO 3</summary>
 
-An iptables rule that drops all traffic from an address is inserted (`-I`) into the `INPUT` chain, matches the source address (`-s`), and jumps (`-j`) to `DROP`. Pass the command to `run_on_desktop()` as a list of separate words, starting with `'sudo', '-n', '/usr/sbin/iptables'`.
+Try the command by hand on the desktop first, with your own sudo, and check it with `sudo iptables -L INPUT -n`. `man iptables` lists the options that insert a rule into a chain, match a source address and choose what happens to a matching packet. Pass the command to `run_on_desktop()` as a list of separate words, not one string.
 
 </details>
 
 \==action: Run `./playbook.py --dry-run` again after each TODO== to check your progress. Python reports any mistakes with the line number.
 
 > Tip: To see what your playbook blocked, run `sudo iptables -L INPUT -n --line-numbers` on the desktop. To remove a block, run `sudo iptables -D INPUT <line number>`. If you block an address that Hackerbot's earlier attacks use, those attacks will fail until you remove it.
+
+> Note: A dry run never calls `contain()`, so it cannot check TODO 3. To test it on its own, run `python3 -c 'import playbook; print(playbook.contain("198.51.100.99"))'` in `~/soar`, check the firewall rule with `sudo iptables -L INPUT -n --line-numbers` on the desktop, then remove it as the tip above shows.
 
 ### Running it against a live attack {#running-the-playbook}
 
